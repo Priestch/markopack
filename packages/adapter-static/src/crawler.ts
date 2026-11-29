@@ -191,15 +191,18 @@ export default function createCrawler(
 
       let redirect: string | undefined;
 
+      // The request goes out as written; the page is filed where a static host
+      // will look for it (see toOutputPath).
+      const outPath = toOutputPath(url.pathname) + url.search;
       let filePath = nodePath.join(
         out,
-        path.endsWith("/") ? path + "index.html" : path + ".html",
+        outPath.endsWith("/") ? outPath + "index.html" : outPath + ".html",
       );
       switch (res.status) {
         case 200:
           if (!htmlContentType) {
             if (/\.\w+$/.test(path)) {
-              filePath = nodePath.join(out, path);
+              filePath = nodePath.join(out, outPath);
             } else {
               abortController.abort();
               return { path, status, ok: true };
@@ -484,4 +487,40 @@ function resolvePathWithHash(href: string, base: URL) {
  */
 function withoutTrailingSlash(path: string) {
   return path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+}
+
+/**
+ * Where a crawled path is filed. A static host decodes the request path before
+ * it looks a file up, so the page reached at `/%E4%B8%AD%E6%96%87` has to be
+ * written as `中文.html`: under the escaped name it is only found through a
+ * URL that escapes the `%` once more, which no browser sends for that route.
+ *
+ * Segments are decoded one at a time, and only where the decoded text makes a
+ * safe file name. Decoding the whole path would turn an encoded separator into
+ * a real one: `/blog/..%2F..%2Fescape` is an ordinary page on a site with a
+ * dynamic or catch-all route, and would be written outside the output.
+ */
+function toOutputPath(pathname: string) {
+  return pathname
+    .split("/")
+    .map((segment) => {
+      if (!segment.includes("%")) return segment;
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch {
+        return segment; // A malformed escape stays as it came.
+      }
+      return isSafeFileName(decoded) ? decoded : segment;
+    })
+    .join("/");
+}
+
+function isSafeFileName(segment: string) {
+  return (
+    segment !== "." &&
+    segment !== ".." &&
+    // Path separators, control characters, and what Windows forbids in a name.
+    !/[\\/\p{Cc}<>:"|?*]/u.test(segment)
+  );
 }

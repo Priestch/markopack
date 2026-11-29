@@ -156,8 +156,20 @@ const mimeTypes = {
 };
 
 function resolveFile(urlPath) {
-  if (urlPath === "/") return path.join(publicDir, "index.html");
-  const base = path.join(publicDir, urlPath);
+  // Like any static host, look the page up under the decoded request path:
+  // that is where the static build files it.
+  let pathname = new URL(urlPath, "http://localhost").pathname;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const base = path.join(publicDir, pathname);
+  // A decoded separator (as in \`%2F\`) must not lead out of the output.
+  const relative = path.relative(publicDir, base);
+  if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+    return null;
+  }
   if (fs.existsSync(base) && !fs.statSync(base).isDirectory()) return base;
   const withExt = base + ".html";
   if (fs.existsSync(withExt)) return withExt;

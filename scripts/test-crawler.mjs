@@ -13,6 +13,9 @@
  *   6. Existing public HTML is preserved and not requested from the router;
  *      HTML-suffixed routes without a public file still get discovered.
  *   7. Only the configured 404 page is written for a 404 response.
+ *   8. Pages are filed under the path a static host looks up — decoded, so
+ *      `/中文` lands at `中文.html` — and an encoded separator in a path
+ *      cannot write outside the output directory.
  *
  * Run: pnpm run test:crawler
  */
@@ -23,6 +26,9 @@ import path from "node:path";
 import createCrawler from "../packages/adapter-static/dist/crawler.js";
 
 const ORIGIN = "http://localhost";
+
+/** The path a browser puts on the wire for a route: `/中文` → `/%E4%B8%AD%E6%96%87`. */
+const wire = (route) => new URL(route, ORIGIN).pathname;
 
 /**
  * Fake site: N pages, every page links every page (nav amplification
@@ -245,6 +251,108 @@ try {
     assert.ok(!existsSync(path.join(dest, "missing.html.html")));
   }
   console.log("  only configured 404 page written (with/without trailing slash) ✓");
+
+  // --- 8: pages are filed where a static host looks them up ------------------
+  // A host decodes the request path before touching the file system, so the
+  // page requested as `/%E4%B8%AD%E6%96%87` has to be `中文.html`. Every path
+  // answers 200 here, as it would on a site with a dynamic or catch-all page.
+  {
+    const dest = path.join(out, "decoded");
+    // Wire path -> body. The last four would gain a separator or a forbidden
+    // character if decoded as a whole, so they have to keep the escaped name.
+    const pages = new Map([
+      [wire("/中文"), '<a href="/链接发现">discovered</a><a href="/旧地址">moved</a>'],
+      [wire("/docs/指南"), "nested"],
+      [wire("/a b"), "space"],
+      [wire("/café"), "latin"],
+      [wire("/目录/"), "trailing slash"],
+      [wire("/站点地图.xml"), "<urlset/>"],
+      [wire("/链接发现"), "discovered"],
+      ["/blog/..%2F..%2Fescape", "encoded slash"],
+      ["/..%2Fescape2", "encoded slash at the root"],
+      ["/a%3Fb", "forbidden character"],
+      ["/a%zz", "malformed escape"],
+    ]);
+    const visited = [];
+    const crawler = createCrawler(async (request) => {
+      const pathname = new URL(request.url).pathname;
+      visited.push(pathname);
+      if (pathname === wire("/旧地址")) {
+        // A response header cannot carry the raw characters.
+        return new Response(null, { status: 301, headers: { location: wire("/中文") } });
+      }
+      const body = pages.get(pathname);
+      if (body === undefined) return new Response("nope", { status: 404 });
+      return new Response(body, {
+        headers: {
+          "content-type": pathname.endsWith(".xml") ? "application/xml" : "text/html",
+        },
+      });
+    }, { out: dest });
+
+    // Every file the crawl writes has to stay inside its own output directory.
+    const before = new Set(readdirSync(out, { recursive: true }).map(String));
+    // `/链接发现` is left out on purpose: only the link on `/中文` reaches it.
+    const seeds = [...pages.keys()].filter((pathname) => pathname !== wire("/链接发现"));
+    const results = await crawler.crawl(seeds);
+
+    assert.equal(results.failure.length + results.notFound.length, 0, "crawl was not clean");
+    assert.equal(visited.filter((pathname) => pathname === wire("/中文")).length, 1, "/中文 visited more than once");
+    assert.ok(visited.includes(wire("/链接发现")), "link on a non-ASCII page was not followed");
+
+    // What a static host looks up for a route: the decoded path, plus `.html`
+    // unless the path already has an extension.
+    const hosted = (route) => {
+      const pathname = decodeURIComponent(wire(route));
+      const file = pathname.endsWith("/")
+        ? pathname + "index.html"
+        : /\.\w+$/.test(pathname)
+          ? pathname
+          : pathname + ".html";
+      return path.join(dest, file);
+    };
+    for (const [route, body] of [
+      ["/中文", pages.get(wire("/中文"))],
+      ["/docs/指南", "nested"],
+      ["/a b", "space"],
+      ["/café", "latin"],
+      ["/目录/", "trailing slash"],
+      ["/站点地图.xml", "<urlset/>"],
+      ["/链接发现", "discovered"],
+    ]) {
+      assert.ok(existsSync(hosted(route)), `no file for ${route} where a static host looks: ${hosted(route)}`);
+      assert.equal(readFileSync(hosted(route), "utf8"), body, route);
+    }
+    // A redirect stub lands there too, and still points at the route.
+    assert.match(readFileSync(hosted("/旧地址"), "utf8"), /url=\/%E4%B8%AD%E6%96%87/);
+    // Each visit reports the file it wrote.
+    assert.equal(
+      path.relative(dest, results.success.find(({ path: p }) => p === wire("/中文")).file),
+      "中文.html",
+    );
+
+    // Paths that cannot be decoded safely keep their escaped name.
+    for (const [escaped, body] of [
+      ["/blog/..%2F..%2Fescape", "encoded slash"],
+      ["/..%2Fescape2", "encoded slash at the root"],
+      ["/a%3Fb", "forbidden character"],
+      ["/a%zz", "malformed escape"],
+    ]) {
+      assert.equal(readFileSync(path.join(dest, escaped + ".html"), "utf8"), body, escaped);
+    }
+    const escapedNames = readdirSync(dest, { recursive: true })
+      .map(String)
+      .filter((entry) => entry.includes("%"));
+    assert.deepEqual(
+      escapedNames.sort(),
+      [path.join("blog", "..%2F..%2Fescape.html"), "..%2Fescape2.html", "a%3Fb.html", "a%zz.html"].sort(),
+      "a page kept an escape in its name",
+    );
+    const written = readdirSync(out, { recursive: true }).map(String).filter((entry) => !before.has(entry));
+    const stray = written.filter((entry) => entry.split(path.sep)[0] !== "decoded");
+    assert.deepEqual(stray, [], "the crawl wrote outside its output directory");
+    console.log("  decoded output paths + nothing written outside the output ✓");
+  }
 
   console.log("crawler tests: all passed");
 } finally {

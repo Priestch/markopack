@@ -22,9 +22,15 @@ export const MARKO_RUNTIME_CACHE_GROUP_NAME = "marko-runtime";
  * keeps it above the default groups (-10/-20) and user groups that don't
  * set one — a module is assigned to exactly ONE cacheGroup, so winning the
  * priority contest is what guarantees a single runtime-tags instance.
+ *
+ * The `@marko/run` browser runtime (dist/runtime — the `window.Run` href
+ * bootstrap and its url-builder) matches too: it is imported by every
+ * non-static browser compile (see the marko-loader's runClientBootstrap),
+ * so folding it here puts it in the one chunk every hydrated page already
+ * loads, instead of a separate request or per-entry copies.
  */
 export const MARKO_RUNTIME_CACHE_GROUP = {
-  test: /[\/]@marko[\/]runtime-tags[\/]/,
+  test: /[\/]@marko[\/]runtime-tags[\/]|[\/]@marko[\/]run[\/]dist[\/]runtime[\/]/,
   name: MARKO_RUNTIME_CACHE_GROUP_NAME,
   chunks: "all",
   enforce: true,
@@ -220,12 +226,14 @@ export function createConfigs(
   const markoPlugin = new MarkoRspackPlugin({
     entries: { web: webEntry, node: nodeEntry },
     sourceMaps: mode === "development",
-    // Bootstrap `window.Run` (Run.href) in every browser entry — upstream
-    // @marko/run does this from its vite transform; without it client-side
-    // Run.href calls hit an undefined global. The module is idempotent
-    // (`window.Run ||= …`), so per-entry duplication is harmless.
+    // Bootstrap `window.Run` (Run.href) for hydrated browser code — the
+    // marko-loader appends @marko/run's client runtime to every NON-static
+    // browser compile, so it rides the pinned marko-runtime chunk that
+    // hydrated pages load anyway. Static pages (no client code) get
+    // nothing: their entry chunks and script tags are elided entirely,
+    // matching upstream @marko/run's zero-JS output for client-free pages.
     ...(routesEnabled
-      ? { browserEntryImports: [markoRunRuntimeClient()] }
+      ? { browserBootstrapModule: "virtual:marko-run/runtime/client" }
       : {}),
   });
 

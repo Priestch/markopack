@@ -85,7 +85,10 @@ level up.
    `chunks: 'all'`, `enforce: true`) — makes the single-instance invariant
    structural instead of accidental. CSS ride-along is fine: the css
    experiment follows the js module graph, so this also deduplicates the
-   sixteen identical guide stylesheets.
+   sixteen identical guide stylesheets. (The shipped `test` was later
+   widened to also match `[\\/]@marko[\\/]run[\\/]dist[\\/]runtime[\\/]`
+   so the `window.Run` href bootstrap rides this same pinned chunk — see
+   `MARKO_RUNTIME_CACHE_GROUP` in `packages/rspack/src/config.ts`.)
 3. **Keep it markopack-owned, not a user-merge key** (layering principle from
    `rspack-capability-exposure.md`): a raw user `splitChunks` override can
    violate the ready() invariant silently. If exposure is ever wanted, allow

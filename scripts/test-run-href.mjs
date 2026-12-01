@@ -1,18 +1,25 @@
 /**
- * `Run.href` browser support verification: production build of the
- * rspack-basic example, then SSR + artifact + (when a headless Chrome is
- * available) real browser assertions.
+ * `Run.href` browser support + zero-JS static page verification:
+ * production build of the rspack-basic example, then SSR + artifact +
+ * (when a headless Chrome is available) real browser assertions.
  *
  * Covers the window.Run bootstrap end to end:
  *   - SSR output of /about carries a link whose href was built by
  *     `Run.href` at render time (server-side globalThis.Run, set by the
  *     aliased @marko/run internal runtime),
- *   - every browser entry chunk embeds the @marko/run client runtime (the
- *     `window.Run ||= { href }` bootstrap) — checked via a stable marker
- *     from the bundled url-builder source,
+ *   - the @marko/run client runtime (the `window.Run ||= { href }`
+ *     bootstrap) is bundled into the shared marko-runtime chunk — every
+ *     hydrated page loads it — checked via a stable marker from the
+ *     bundled url-builder source,
  *   - in a real browser the hydrated probe component computes
  *     `Run.href("/products/$id", { params: { id: "42" } })` client-side and
  *     writes it to data-run-href — skipped when Chrome is missing.
+ *
+ * And the static-page counterpart (pages with no client code):
+ *   - /guides/getting-started renders ZERO <script> tags (its style-only
+ *     program is elided — upstream @marko/run parity), while its
+ *     extracted <style> still ships as a <link rel="stylesheet">,
+ *   - hydrated /about still renders its <script type="module"> tags.
  *
  * Usage:
  *   node scripts/test-run-href.mjs
@@ -92,7 +99,8 @@ async function main() {
     // 2. Browser chunks embed the window.Run bootstrap. The bundled
     //    url-builder carries parsePathParts + its "/$" scanning literal —
     //    a stable minification-resistant marker (string literal, and the
-    //    parse loop reads it).
+    //    parse loop reads it). It lives in the shared marko-runtime chunk
+    //    that every hydrated page loads.
     const jsDir = path.join(cwd, "dist/client/static/js");
     const jsFiles = fs.readdirSync(jsDir).filter((f) => f.endsWith(".js"));
     const withBootstrap = jsFiles.filter((f) =>
@@ -101,6 +109,25 @@ async function main() {
     withBootstrap.length > 0
       ? ok(`window.Run bootstrap bundled into ${withBootstrap.length} chunk(s)`)
       : fail("window.Run bootstrap bundled", "no client chunk contains the url-builder source");
+
+    // 2b. Static pages ship zero JS: the style-only /guides/getting-started
+    //     renders no <script> tags at all, but keeps its extracted <style>
+    //     as a stylesheet link (upstream zero-JS parity without upstream's
+    //     css loss). Hydrated /about keeps its module scripts.
+    const guidesHtml = await (
+      await fetch(`http://127.0.0.1:${PORT}/guides/getting-started`)
+    ).text();
+    !guidesHtml.includes("<script")
+      ? ok("static page /guides/getting-started renders zero <script> tags")
+      : fail("static page /guides/getting-started renders zero <script> tags",
+          (guidesHtml.match(/<script[^>]*>/g) || []).join(" "));
+    /<link rel=stylesheet href="[^"]*\.css"/.test(guidesHtml) ||
+      /<link rel="stylesheet" href="[^"]*\.css"/.test(guidesHtml)
+      ? ok("static page keeps its <link rel=stylesheet> (css not dropped with the JS)")
+      : fail("static page keeps its stylesheet link", "no stylesheet <link> in /guides/getting-started HTML");
+    html.includes('<script type="module"')
+      ? ok("hydrated /about keeps its <script type=module> tags")
+      : fail("hydrated /about keeps its module scripts", "no module script in /about HTML");
 
     // 3. Real-browser check: the hydrated probe computes Run.href
     //    client-side and writes /products/42 to data-run-href.

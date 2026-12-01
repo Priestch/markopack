@@ -35,9 +35,32 @@ export interface MarkoPluginOptions {
    * and host-provided entries, not lazy load entries — those load after a
    * page entry has already run them). Used to bootstrap globals that
    * hydrated code relies on, e.g. @marko/run's `window.Run`.
+   *
+   * Blanket by design: prefer `browserBootstrapModule`, which the loader
+   * applies only to non-static browser compiles so pages without client
+   * code ship zero JS.
    */
   browserEntryImports?: string[];
+  /**
+   * Module specifier appended by the marko-loader to browser-side Marko
+   * compiles that have their own client code (page browser-entries,
+   * components, load-entries). Programs whose output is solely extracted
+   * `<style>` imports and `.marko` imports — static pages and wrappers —
+   * get nothing, so pages without client code ship zero JS (their entry
+   * chunks and script tags are elided).
+   * The module itself is shared, so it is extracted into the pinned
+   * marko-runtime chunk and evaluated before any hydrated code.
+   */
+  browserBootstrapModule?: string;
 }
+
+// Browser-side Marko compile flags (filename → has own client code) —
+// recorded by the marko-loader via globalThis so the plugin and loader
+// share one map across ESM/CJS module instances. Folded over each page
+// entry's initial module graph to decide JS elision for pages without
+// client code (see isStaticEntry in applyBrowser).
+const BROWSER_MARKO_CLIENT_CODE: Map<string, boolean> = ((globalThis as any)
+  .__markopack_browser_marko_client_code__ ??= new Map<string, boolean>());
 
 export default class MarkoRspackPlugin {
   private options: MarkoPluginOptions;
@@ -192,6 +215,9 @@ export default class MarkoRspackPlugin {
       sourceMaps: this.options.sourceMaps ?? false,
       ...(this.options.babelConfig
         ? { babelConfig: this.options.babelConfig }
+        : {}),
+      ...(isBrowser && this.options.browserBootstrapModule
+        ? { runClientBootstrap: this.options.browserBootstrapModule }
         : {}),
     };
 
@@ -424,7 +450,39 @@ export default class MarkoRspackPlugin {
             for (const [entryName, entrypoint] of compilation.entrypoints) {
               const assetsByType: Record<string, string[]> = {};
 
+              // Static page (no client JS): a page entry is static when
+              // EVERY module in its initial chunks is either css, an empty
+              // module, or a Marko program the loader classified as
+              // client-code-free (aggregators like `.marko-run` page
+              // wrappers count as client-code-free — they only pull in the
+              // page template, whose own flag settles the question). For
+              // such pages the entry's own chunk files are deleted,
+              // nothing JS is listed for the page manifest (so no
+              // <script> tags render), and stylesheet links survive. The
+              // shared runtime chunk is only unlisted, never deleted —
+              // other entries still load it.
+              const entryResource = this.clientEntries[entryName];
+              const isStaticEntry =
+                !!entryResource &&
+                this.entryGraphIsStatic(compilation, entrypoint);
+
               for (const chunk of entrypoint.chunks) {
+                // A chunk shared with another entrypoint must never lose its
+                // files — only this entry's listing is elided. (A static
+                // page's own chunks carry nothing but empty modules and
+                // css, so an exclusively-owned js chunk is dead weight.)
+                let sharedWithOtherEntry = false;
+                if (isStaticEntry) {
+                  for (const [otherName, otherEntrypoint] of compilation
+                    .entrypoints) {
+                    if (otherName !== entryName &&
+                        otherEntrypoint.chunks.includes(chunk)) {
+                      sharedWithOtherEntry = true;
+                      break;
+                    }
+                  }
+                }
+
                 for (const file of chunk.files) {
                   const asset = compilation.getAsset(file);
                   if (!asset) {
@@ -441,6 +499,17 @@ export default class MarkoRspackPlugin {
                   }
 
                   const ext = file.split('.').pop() || '';
+
+                  if (isStaticEntry && ext !== 'css') {
+                    if (
+                      !sharedWithOtherEntry &&
+                      !(chunk as unknown as { hasRuntime?: () => boolean }).hasRuntime?.()
+                    ) {
+                      compilation.deleteAsset(file);
+                    }
+                    continue;
+                  }
+
                   const type = assetsByType[ext] || [];
                   assetsByType[ext] = type;
                   type.push(file);
@@ -480,6 +549,73 @@ export default class MarkoRspackPlugin {
         );
       },
     );
+  }
+
+  /**
+   * Whether every module in the entrypoint's initial chunks is free of
+   * client code: css modules, empty modules, and Marko programs the
+   * marko-loader flagged as client-code-free (own output empty apart from
+   * extracted `<style>` and `.marko` imports). Any real JavaScript module
+   * (runtime-tags, helpers, components with handlers) or flagged Marko
+   * program makes the entry non-static. Async chunks are not considered —
+   * a static page has no reason to load any, and one that dynamically
+   * imports client code has it in its own program anyway.
+   */
+  private entryGraphIsStatic(
+    compilation: CompilationType,
+    entrypoint: { chunks: readonly unknown[] },
+  ): boolean {
+    let debugModules: string[] | undefined = process.env.MARKOPACK_DEBUG
+      ? []
+      : undefined;
+    let verdict = true;
+    // Modules-per-chunk lives on the compilation's chunkGraph (not on the
+    // chunk) in rspack/webpack's split-chunks world.
+    const chunkGraph = (
+      compilation as unknown as {
+        chunkGraph: { getChunkModules: (chunk: unknown) => unknown[] };
+      }
+    ).chunkGraph;
+    for (const chunk of entrypoint.chunks) {
+      const c = chunk as {
+        hasRuntime?: () => boolean;
+      };
+      if (c.hasRuntime?.()) {
+        continue; // shared rspack runtime — no user modules
+      }
+      for (const module of chunkGraph.getChunkModules(chunk)) {
+        const { resource, type } = module as {
+          resource?: string;
+          type?: string;
+        };
+        debugModules?.push(
+          `${type ?? '?'} ${resource ?? '<no-resource>'} size=${(module as { size: () => number }).size?.() ?? '?'}`,
+        );
+        if (type?.startsWith('css')) {
+          continue;
+        }
+        // Module resources carry their query (e.g. `+page.marko?browser-entry`)
+        // — the loader's flags are keyed by the bare path.
+        if (resource?.replace(/\?.*$/, '').endsWith('.marko')) {
+          if (
+            BROWSER_MARKO_CLIENT_CODE.get(resource.replace(/\?.*$/, '')) !==
+            false
+          ) {
+            verdict = false; // has client code (or unclassified — fail safe)
+          }
+          continue;
+        }
+        if ((module as { size: () => number }).size() > 0) {
+          verdict = false; // real JavaScript in the initial graph
+        }
+      }
+    }
+    if (debugModules) {
+      console.error(
+        `[markopack:entryGraph] static=${verdict} modules=${JSON.stringify(debugModules)}`,
+      );
+    }
+    return verdict;
   }
 
   /**

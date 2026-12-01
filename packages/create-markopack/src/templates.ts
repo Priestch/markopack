@@ -14,9 +14,16 @@ export function packageJson(opts: TemplateOptions, version: string): string {
   // dependency below — a hardcoded range here would drift the moment a
   // release ships.
   const markopackRange = `^${version}`;
+  // @marko/runtime-tags must match the translator era that @markopack/compiler
+  // compiles with (packages/compiler/package.json pins the same version): the
+  // translator's emitted imports and the bundled runtime share a private
+  // contract that semver does not cover (`_text_mark` is absent from 6.4.8,
+  // present in 6.4.16). A caret here lets a fresh install float past that pin
+  // and break at build time. Bump both together, as a pair.
+  const runtimeTagsVersion = "6.4.16";
   const deps: Record<string, string> = {
     marko: "^6.0.0",
-    "@marko/runtime-tags": "^6.0.0",
+    "@marko/runtime-tags": runtimeTagsVersion,
   };
   const devDeps: Record<string, string> = {
     "@markopack/rspack": markopackRange,

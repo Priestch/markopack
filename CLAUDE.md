@@ -109,3 +109,8 @@ Preconditions that silently block the release PR (the workflow fails before chan
 
 - `pnpm install --frozen-lockfile` (pnpm **12**, per the workflow) must pass: commit `pnpm-lock.yaml` together with any `package.json` change, regenerated with pnpm 12 (a local pnpm 9 can write an incompatible lockfile). CI also runs this in `ci.yml` — a red Actions tab means no release PR.
 - Dependencies with install scripts must be listed under `allowBuilds` in `pnpm-workspace.yaml`, otherwise pnpm 12 hard-fails with `ERR_PNPM_IGNORED_BUILDS` (this broke releases for both `2f61bfe` and `cac7947`).
+
+## Marko toolchain pins
+
+`packages/compiler` exact-pins the era it compiles with: `@marko/compiler` and `@marko/runtime-tags` move **together, never one at a time**. The translator (in `@marko/runtime-tags`) and the compiler share an internal file-shape contract (`file.opts.filename` → `file.filename` across the 5.43.6 / 5.44.0 boundary), and the translator's emitted imports share one with the bundled runtime (`_text_mark` appears mid-6.4.x). Caret ranges let a fresh install resolve a mixed pair and the build dies in `trackImportedTemplate` / module linking. When bumping to a newer era, update both pins (e.g. 6.5.3 with 5.44.0), the in-repo consumers (`examples/*`, `test`) and `packages/create-markopack/src/templates.ts` in the same change. The `marko` peer stays a range.
+

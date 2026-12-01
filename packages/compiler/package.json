@@ -41,8 +41,8 @@
     "build": "tsup"
   },
   "dependencies": {
-    "@marko/compiler": "^5.42.14",
-    "@marko/runtime-tags": "^6.4.8"
+    "@marko/compiler": "5.43.6",
+    "@marko/runtime-tags": "6.4.16"
   },
   "peerDependencies": {
     "@rspack/core": "^2.0.1",

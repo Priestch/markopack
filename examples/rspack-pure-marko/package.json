@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "marko": "^6.4.8",
-    "@marko/runtime-tags": "6.4.8"
+    "@marko/runtime-tags": "6.4.16"
   },
   "devDependencies": {
     "@markopack/rspack": "workspace:*"

@@ -1,5 +1,11 @@
 # @markopack/adapter-netlify
 
+## 0.6.2
+
+### Patch Changes
+
+- @markopack/core@0.6.2
+
 ## 0.6.1
 
 ### Patch Changes

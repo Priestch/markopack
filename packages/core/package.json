@@ -1,6 +1,6 @@
 {
   "name": "@markopack/core",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "type": "module",
   "description": "Shared core utilities for markopack adapters",
   "sideEffects": false,

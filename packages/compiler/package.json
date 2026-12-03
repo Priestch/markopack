@@ -1,6 +1,6 @@
 {
   "name": "@markopack/compiler",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Marko compiler plugin for rspack (used by @markopack/rspack)",
   "type": "module",
   "license": "MIT",

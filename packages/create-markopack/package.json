@@ -1,6 +1,6 @@
 {
   "name": "create-markopack",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Create a new markopack project",
   "type": "module",
   "bin": {

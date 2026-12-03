@@ -1,5 +1,13 @@
 # @markopack/rspack
 
+## 0.6.2
+
+### Patch Changes
+
+- Updated dependencies [58784e1]
+  - @markopack/compiler@0.6.2
+  - @markopack/core@0.6.2
+
 ## 0.6.1
 
 ### Patch Changes

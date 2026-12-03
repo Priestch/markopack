@@ -1,3 +1,7 @@
+// Must precede the vendored-toolchain imports: it installs the
+// globalThis.require the bundled CJS scopes need (see the module).
+import './install-vendored-require.js';
+
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';

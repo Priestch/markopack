@@ -62,11 +62,32 @@ export interface MarkoPluginOptions {
 const BROWSER_MARKO_CLIENT_CODE: Map<string, boolean> = ((globalThis as any)
   .__markopack_browser_marko_client_code__ ??= new Map<string, boolean>());
 
+// A module whose entire source is whitespace, comments, and/or a bare
+// `export {}` emits nothing after tree-shaking — the placeholder browser
+// entry route-mode apps generate is exactly this. Used by
+// entryGraphIsStatic so such an entry elides like a client-free page.
+const EMPTY_MODULE_SOURCE =
+  /^(?:\s|\/\/[^\n]*|\/\*[\s\S]*?\*\/|export\s*\{\s*\}\s*;?)*$/;
+
+function readFileOrNull(file: string): string | null {
+  try {
+    // Host entries are plain files on the build machine (no virtual
+    // loaders in front of them); a miss just fails the emptiness check.
+    return require('node:fs').readFileSync(file, 'utf8') as string;
+  } catch {
+    return null;
+  }
+}
+
 export default class MarkoRspackPlugin {
   private options: MarkoPluginOptions;
   private serverCompiler: CompilerType | null = null;
   private browserCompilers: CompilerType[] = [];
   private clientEntries: Record<string, string> = {};
+  /** Names of host-provided static browser entries (the `entries`/`entry`
+   * option) — checked for emptiness like page entries (orphan-chunk
+   * elision; see isStaticEntry in applyBrowser). */
+  private hostEntries = new Set<string>();
   /**
    * Per page entry: extra .marko modules the browser entry must import for
    * hydration — components reachable only through non-.marko modules, which
@@ -95,6 +116,15 @@ export default class MarkoRspackPlugin {
 
   browserApply(compiler: CompilerType) {
     this.browserCompilers.push(compiler);
+    // Host-provided static browser entries, by name — the only entries
+    // outside the page/load discovery flow. Recorded for the empty-entry
+    // elision: such an entry whose initial graph carries no client code
+    // ships an orphan chunk nothing references (route-mode placeholder
+    // `index`), so its verdict is checked like a page's.
+    const staticEntries = this.getEntryPoints(compiler) || {};
+    for (const name of Object.keys(staticEntries)) {
+      this.hostEntries.add(name);
+    }
     this.setupRules(compiler);
     // applyBrowser installs an async entry that merges the static entry with
     // the page entries discovered on the server compiler — it must run last
@@ -461,9 +491,19 @@ export default class MarkoRspackPlugin {
               // <script> tags render), and stylesheet links survive. The
               // shared runtime chunk is only unlisted, never deleted —
               // other entries still load it.
+              //
+              // The same emptiness rule applies to host-provided static
+              // entries (the `entry` option, e.g. a route-mode app's
+              // placeholder `index` entry): an entry whose initial graph
+              // carries no client code is dead weight — no manifest lists
+              // it and nothing imports it — so its chunk is deleted
+              // rather than shipped orphaned. An entry a host genuinely
+              // initializes from (its graph has real modules) is never
+              // static, so a real app entry is unaffected.
               const entryResource = this.clientEntries[entryName];
               const isStaticEntry =
-                !!entryResource &&
+                (entryResource !== undefined ||
+                  this.hostEntries.has(entryName)) &&
                 this.entryGraphIsStatic(compilation, entrypoint);
 
               for (const chunk of entrypoint.chunks) {
@@ -606,7 +646,16 @@ export default class MarkoRspackPlugin {
           continue;
         }
         if ((module as { size: () => number }).size() > 0) {
-          verdict = false; // real JavaScript in the initial graph
+          // A non-zero source size does not mean emitted code: a
+          // semantically empty module — comments plus a bare `export {}`
+          // (the route-mode placeholder entry apps generate) — tree-shakes
+          // to nothing. Its file source is the reliable signal (the
+          // module went through no loader). Anything that does not match
+          // stays non-static, so the check fails safe.
+          const source = resource ? readFileOrNull(resource) : null;
+          if (!source || !EMPTY_MODULE_SOURCE.test(source)) {
+            verdict = false; // real JavaScript in the initial graph
+          }
         }
       }
     }

@@ -130,16 +130,16 @@ importers:
 
   packages/compiler:
     dependencies:
+      marko:
+        specifier: 5 - 6
+        version: 6.4.8
+    devDependencies:
       '@marko/compiler':
         specifier: 5.43.6
         version: 5.43.6
       '@marko/runtime-tags':
         specifier: 6.4.16
         version: 6.4.16
-      marko:
-        specifier: 5 - 6
-        version: 6.4.8
-    devDependencies:
       '@rspack/core':
         specifier: ^2.3.1
         version: 2.3.1
@@ -1910,7 +1910,7 @@ packages:
     engines: {node: '>= 14'}
 
   ajv-errors@3.0.0:
-    resolution: {integrity: sha512-V3wD15YHfHz6y0KdhYFjyy9vWtEVALT9UrxfN3zqlI6dMioHnJrqOYfyPKol3oqrnCM9uwkcdCwkJ0WUcbLMTQ==}
+    resolution: {integrity: sha1-5U8pnzo9MP4UQWHl8NjVEZbFJ7w=}
     peerDependencies:
       ajv: ^8.0.1
 
@@ -2277,7 +2277,7 @@ packages:
     engines: {node: '>= 0.4'}
 
   debug@2.6.9:
-    resolution: {integrity: sha512-bC7ElrdJaJnPbAP+1EotYvqZsb3ecl5wi6Bfi6BJTUcNowp6cvspg0jXznRTKDjm/E7AdgFBVeAPVMNcKGsHMA==}
+    resolution: {integrity: sha1-XRKFFd8TT/Mn6QpMk/Tgd6U2NB8=}
     peerDependencies:
       supports-color: '*'
     peerDependenciesMeta:
@@ -2579,7 +2579,7 @@ packages:
     resolution: {integrity: sha512-UOiS2in6/Q0FK0R0q6UY9vYpQ21mr/Qn1KOnte7vsACuNJf514WvCCUHSRCPcgjPT2bAhNIJdlE6bVap1GKmeg==}
 
   extract-zip@2.0.1:
-    resolution: {integrity: sha512-GDhU9ntwuKyGXdZBUgTIe+vXnWj0fppUEtMDL0+idd5Sta8TGpHssn/eusA9mrPr9qNDym6SxAYZjNvCn/9RBg==}
+    resolution: {integrity: sha1-Zj3KVv5G34kNXxMe9KBtIruLoTo=}
     engines: {node: '>= 10.17.0'}
     hasBin: true
 
@@ -2821,7 +2821,7 @@ packages:
     engines: {node: ^14.18.0 || ^16.10.0 || >=18.0.0}
 
   http-proxy@1.18.1:
-    resolution: {integrity: sha512-7mz/721AbnJwIVbnaSv1Cz3Am0ZLT/UBwkC92VlxhXv/k/BBQfM2fXElQNC27BVGr0uwUpplYPQM9LnaBMR5NQ==}
+    resolution: {integrity: sha1-QBVB8FNIhLv5UmAzTnL4juOXZUk=}
     engines: {node: '>=8.0.0'}
 
   https-proxy-agent@7.0.6:

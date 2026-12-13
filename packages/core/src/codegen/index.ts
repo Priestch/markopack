@@ -16,6 +16,7 @@ import type {
   Route,
   RouterOptions,
 } from "../types";
+import { normalizeBase } from "../utils/base";
 import { normalizePath } from "../utils/fs";
 import { getRouteVirtualFileName, getVerbs, hasVerb } from "../utils/route";
 import type { Writer } from "./writer";
@@ -216,20 +217,42 @@ export function renderRouter(
     );
   }
 
-  writer
-    .writeLines(
-      `
+  const base = normalizeBase(options.base);
+  const hasBase = base !== "/";
+
+  writer.writeLines(
+    `
 globalThis.__marko_run__ = { match, fetch, invoke };
     `,
-    )
-    .writeBlockStart(`export function match(method, pathname) {`)
-    .writeLines(
+  );
+
+  if (hasBase) {
+    renderStripBase(writer, base);
+  }
+
+  writer.writeBlockStart(`export function match(method, pathname) {`);
+
+  if (hasBase) {
+    writer.writeLines(
+      `const stripped = strip_base(pathname);
+  if (stripped === null) return null;
+  return match_internal(method, stripped.length > 1 && stripped.endsWith('/') ? stripped.slice(0, -1) : stripped);
+};
+
+function match_internal(method, pathname) {
+  const len = pathname.length;`,
+    );
+  } else {
+    writer.writeLines(
       `return match_internal(method, pathname.length > 1 && pathname.endsWith('/') ? pathname.slice(0, -1) : pathname)
 };
 
 function match_internal(method, pathname) {
   const len = pathname.length;`,
-    )
+    );
+  }
+
+  writer
     .writeBlockStart(`try {`)
     .writeBlockStart(`switch (method) {`);
 
@@ -261,7 +284,7 @@ function match_internal(method, pathname) {
       "export async function invoke(route, request, platform, url) {",
     );
 
-  renderTrailingSlashPolicy(writer, options);
+  renderTrailingSlashPolicy(writer, options, hasBase);
 
   writer.writeLines(
     "const context = createContext(route, request, platform, url);",
@@ -317,7 +340,7 @@ function match_internal(method, pathname) {
 
   writer.writeBlockEnd("}");
 
-  renderFetch(writer);
+  renderFetch(writer, hasBase);
 
   return writer.end();
 }
@@ -754,7 +777,51 @@ function writeRouteEntryHandler(
   writer.writeBlockEnd("}");
 }
 
-function renderFetch(writer: Writer) {
+function renderStripBase(writer: Writer, base: string) {
+  const prefix = base.slice(0, -1);
+  const wireBase = new URL(base, "http://localhost").pathname;
+  const wirePrefix = wireBase.slice(0, -1);
+
+  writer.writeBlockStart("function strip_base(pathname) {");
+  writer.writeLines(
+    `if (pathname === ${JSON.stringify(prefix)}) return '/';`,
+    `if (pathname.startsWith(${JSON.stringify(base)})) return pathname.slice(${prefix.length});`,
+  );
+  if (wireBase !== base) {
+    writer.writeLines(
+      `if (pathname === ${JSON.stringify(wirePrefix)}) return '/';`,
+      `if (pathname.startsWith(${JSON.stringify(wireBase)})) return pathname.slice(${wirePrefix.length});`,
+    );
+  }
+  writer.writeLines("return null;").writeBlockEnd("}").writeLines("");
+}
+
+function renderFetch(writer: Writer, hasBase: boolean) {
+  if (hasBase) {
+    writer.write(`
+export async function fetch(request, platform) {
+  try {
+    const url = new URL(request.url);
+    const stripped = strip_base(url.pathname);
+    if (stripped === null) {
+      return new Response(null, {
+        status: 404
+      });
+    }
+    const route = match_internal(request.method, stripped.length > 1 && stripped.endsWith('/') ? stripped.slice(0, -1) : stripped);
+    return await invoke(route, request, platform, url);
+  } catch (error) {
+    if (import.meta.env.DEV) {
+      throw error;
+    }
+    return new Response(null, {
+      status: 500
+    });
+  }
+}`);
+    return;
+  }
+
   writer.write(`
 export async function fetch(request, platform) {
   try {
@@ -775,7 +842,11 @@ export async function fetch(request, platform) {
 
 // The policy lives in `invoke` so every entry point — the generated `fetch`
 // and the public `match`/`invoke` pair adapters compose — applies it.
-function renderTrailingSlashPolicy(writer: Writer, options: RouterOptions) {
+function renderTrailingSlashPolicy(
+  writer: Writer,
+  options: RouterOptions,
+  hasBase: boolean,
+) {
   if (!options.trailingSlashes || options.trailingSlashes === "Ignore") {
     return;
   }
@@ -784,10 +855,17 @@ function renderTrailingSlashPolicy(writer: Writer, options: RouterOptions) {
     .writeBlockStart("if (route) {")
     .writeLines("url ??= new URL(request.url);", "const { pathname } = url;");
 
+  // Root exemption: "/" (or the app's base root like "/docs/") keeps its
+  // trailing slash under *Without policies so static hosts don't bounce
+  // between "/docs/" and "/docs".
+  const hasRemovableSlash = hasBase
+    ? "pathname.endsWith('/') && strip_base(pathname) !== '/'"
+    : "pathname.length > 1 && pathname.endsWith('/')";
+
   switch (options.trailingSlashes) {
     case "RedirectWithout":
       writer
-        .writeBlockStart("if (pathname.length > 1 && pathname.endsWith('/')) {")
+        .writeBlockStart(`if (${hasRemovableSlash}) {`)
         .writeLines(
           "url.pathname = pathname.slice(0, -1);",
           "return Response.redirect(url);",
@@ -802,7 +880,7 @@ function renderTrailingSlashPolicy(writer: Writer, options: RouterOptions) {
       break;
     case "RewriteWithout":
       writer
-        .writeBlockStart("if (pathname.length > 1 && pathname.endsWith('/')) {")
+        .writeBlockStart(`if (${hasRemovableSlash}) {`)
         .writeLines("url.pathname = pathname.slice(0, -1);")
         .writeBlockEnd("}");
       break;

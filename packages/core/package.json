@@ -40,6 +40,10 @@
       "types": "./dist/routes/walk.d.ts",
       "import": "./dist/routes/walk.js"
     },
+    "./utils/base": {
+      "types": "./dist/utils/base.d.ts",
+      "import": "./dist/utils/base.js"
+    },
     "./utils/fs": {
       "types": "./dist/utils/fs.d.ts",
       "import": "./dist/utils/fs.js"

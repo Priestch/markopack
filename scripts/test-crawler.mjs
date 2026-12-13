@@ -354,6 +354,118 @@ try {
     console.log("  decoded output paths + nothing written outside the output ✓");
   }
 
+  // --- 9: subpath base — strip on write, ignore out-of-base, root dedup ----
+  {
+    const dest = path.join(out, "subpath");
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(path.join(dest, "static-pub.html"), "<p>Public doc</p>");
+
+    const visits = [];
+    const pages = new Map([
+      [
+        "/docs/",
+        `<a href="/docs">bare root</a>` +
+          `<a href="/docs/discovered">found</a>` +
+          `<a href="/">parent site</a>` +
+          `<a href="/outside">outside</a>` +
+          `<a href="/docs2/fake">segment boundary</a>` +
+          `<a href="/docs/static-pub.html">public html</a>` +
+          `<a href="/docs/_markopress/image/ab/pic.png?v=1">asset with query</a>` +
+          `<a href="/docs/moved">moved</a>` +
+          `<a href="/docs/to-parent">to parent</a>` +
+          `<a href="/docs/sitemap.xml">sitemap</a>`,
+      ],
+      ["/docs/about", "<p>About</p>"],
+      ["/docs/discovered", "<p>Discovered</p>"],
+      ["/docs/sitemap.xml", "<urlset/>"],
+    ]);
+
+    const crawler = createCrawler(async (request) => {
+      const p = new URL(request.url).pathname;
+      visits.push(p);
+      if (p === "/docs/moved") {
+        return new Response(null, { status: 301, headers: { location: "/docs/discovered" } });
+      }
+      if (p === "/docs/to-parent") {
+        return new Response(null, { status: 301, headers: { location: "/" } });
+      }
+      const body = pages.get(p);
+      if (body === undefined) {
+        return new Response("<p>Custom 404</p>", {
+          status: 404,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return new Response(body, {
+        headers: {
+          "content-type": p.endsWith(".xml") ? "application/xml" : "text/html",
+        },
+      });
+    }, { out: dest, base: "/docs", notFoundPath: "/docs/404" });
+
+    const results = await crawler.crawl(["/docs/", "/docs/about", "/docs/sitemap.xml"]);
+    assert.equal(results.failure.length, 0);
+    assert.equal(results.notFound.length, 0, `unexpected 404s: ${JSON.stringify(results.notFound)}`);
+
+    // Out-of-base links and bare "/docs" duplicate must never be fetched.
+    assert.ok(!visits.includes("/"), "parent site / was visited");
+    assert.ok(!visits.includes("/outside"), "out-of-base /outside was visited");
+    assert.ok(!visits.includes("/docs2/fake"), "segment-boundary /docs2/fake was visited");
+    assert.ok(!visits.includes("/docs/static-pub.html"), "public HTML under base was visited");
+    assert.ok(!visits.includes("/docs/_markopress/image/ab/pic.png"), "asset link under base was visited");
+    assert.equal(visits.filter((v) => v === "/docs/" || v === "/docs").length, 1, "base root visited more than once");
+
+    // Output is written directly inside `dest` (no `dest/docs/` nesting).
+    assert.ok(!existsSync(path.join(dest, "docs")), "base prefix leaked into output directory");
+    assert.equal(readFileSync(path.join(dest, "index.html"), "utf8"), pages.get("/docs/"));
+    assert.equal(readFileSync(path.join(dest, "about.html"), "utf8"), "<p>About</p>");
+    assert.equal(readFileSync(path.join(dest, "discovered.html"), "utf8"), "<p>Discovered</p>");
+    assert.equal(readFileSync(path.join(dest, "sitemap.xml"), "utf8"), "<urlset/>");
+    assert.equal(readFileSync(path.join(dest, "404.html"), "utf8"), "<p>Custom 404</p>");
+    assert.equal(readFileSync(path.join(dest, "static-pub.html"), "utf8"), "<p>Public doc</p>");
+    assert.match(readFileSync(path.join(dest, "moved.html"), "utf8"), /url=\/docs\/discovered/);
+    assert.match(readFileSync(path.join(dest, "to-parent.html"), "utf8"), /url=\//);
+
+    // RedirectWith guard: `<a href="/docs">` must never overwrite index.html
+    // with a 302 meta-refresh stub when `/docs` redirects to `/docs/`.
+    const destRw = path.join(out, "subpath-redirect-with");
+    const rwCrawler = createCrawler(async (request) => {
+      const p = new URL(request.url).pathname;
+      if (p === "/docs") {
+        return new Response(null, { status: 302, headers: { location: "/docs/" } });
+      }
+      if (p === "/docs/") {
+        return new Response('<a href="/docs">home</a><h1>Real Home</h1>', {
+          headers: { "content-type": "text/html" },
+        });
+      }
+      return new Response("nope", { status: 404 });
+    }, { out: destRw, base: "/docs/" });
+    await rwCrawler.crawl(["/docs/"]);
+    assert.equal(
+      readFileSync(path.join(destRw, "index.html"), "utf8"),
+      '<a href="/docs">home</a><h1>Real Home</h1>',
+    );
+
+    // Non-ASCII base + route.
+    const destUnicode = path.join(out, "subpath-unicode");
+    const unicodeCrawler = createCrawler(async (request) => {
+      const p = new URL(request.url).pathname;
+      if (p === wire("/文档/")) {
+        return new Response(`<a href="${wire("/文档/指南")}">guide</a>`, {
+          headers: { "content-type": "text/html" },
+        });
+      }
+      if (p === wire("/文档/指南")) {
+        return new Response("<h1>指南</h1>", { headers: { "content-type": "text/html" } });
+      }
+      return new Response("nope", { status: 404 });
+    }, { out: destUnicode, base: "/文档/" });
+    await unicodeCrawler.crawl([wire("/文档/")]);
+    assert.equal(readFileSync(path.join(destUnicode, "指南.html"), "utf8"), "<h1>指南</h1>");
+    console.log("  subpath base (strip on write, out-of-base skip, root dedup, unicode) ✓");
+  }
+
   console.log("crawler tests: all passed");
 } finally {
   rmSync(out, { recursive: true, force: true });

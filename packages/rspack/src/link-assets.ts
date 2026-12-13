@@ -18,12 +18,21 @@ interface AssetEntry {
  * chunks — only at that point are the final file names (with content
  * hashes) known.
  *
- * The web build's publicPath is "/" (see config.ts), so asset urls are
- * root-absolute.
+ * Asset URLs are prefixed with the resolved `publicPath` (default `"/"`),
+ * supporting both subpath deployments (`"/docs/"`) and external CDN origins
+ * (`"https://cdn.example.com/docs/"`).
  */
 export function buildLinkAssetsManifest(
   markoPlugin: MarkoRspackPlugin,
+  publicPath = "/",
 ): Record<string, AssetEntry> {
+  const prefix = !publicPath
+    ? "/"
+    : publicPath.endsWith("/")
+      ? publicPath
+      : `${publicPath}/`;
+  const assetUrl = (file: string) => `${prefix}${file.replace(/^\/+/, "")}`;
+
   const registry: Map<string, string> | undefined = (
     globalThis as any
   ).__markopack_page_assets__;
@@ -49,9 +58,11 @@ export function buildLinkAssetsManifest(
     }
 
     manifest[assetId] = {
-      block: css.map((f) => `<link rel="stylesheet" href="/${f}">`).join(""),
+      block: css
+        .map((f) => `<link rel="stylesheet" href="${assetUrl(f)}">`)
+        .join(""),
       defer: js
-        .map((f) => `<script type="module" src="/${f}"></script>`)
+        .map((f) => `<script type="module" src="${assetUrl(f)}"></script>`)
         .join(""),
     };
   }
@@ -75,9 +86,13 @@ export function buildLinkAssetsManifest(
     }
 
     manifest[readyId] = {
-      block: css.map((f) => `<link rel="stylesheet" href="/${f}">`).join(""),
+      block: css
+        .map((f) => `<link rel="stylesheet" href="${assetUrl(f)}">`)
+        .join(""),
       defer: js
-        .map((f) => `<script async type="module" src="/${f}"></script>`)
+        .map(
+          (f) => `<script async type="module" src="${assetUrl(f)}"></script>`,
+        )
         .join(""),
     };
   }
@@ -88,8 +103,9 @@ export function buildLinkAssetsManifest(
 export function injectLinkAssetsManifest(
   markoPlugin: MarkoRspackPlugin,
   serverBundlePath: string,
+  publicPath = "/",
 ): void {
-  const manifest = buildLinkAssetsManifest(markoPlugin);
+  const manifest = buildLinkAssetsManifest(markoPlugin, publicPath);
 
   const placeholder = "MARKO_MANIFEST_PLACEHOLDER";
   if (process.env.MARKOPACK_DEBUG) {

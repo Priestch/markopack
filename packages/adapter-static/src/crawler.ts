@@ -1,3 +1,4 @@
+import { normalizeBase, stripBase } from "@markopack/core/utils/base";
 import fs from "fs";
 import { WritableStream as Parser } from "htmlparser2/WritableStream";
 import kleur from "kleur";
@@ -22,6 +23,8 @@ export interface Options {
   out?: string;
   origin?: string;
   notFoundPath?: string;
+  /** Public base pathname (e.g. "/docs/"). Default: "/". */
+  base?: string;
 }
 
 /** The outcome of crawling a single path. */
@@ -69,8 +72,28 @@ export default function createCrawler(
 ): Crawler {
   const origin = new URL(opts.origin || `http://localhost`);
   const out = nodePath.resolve(opts.out || "dist");
+  const base = normalizeBase(opts.base);
+  const wireBase = new URL(base, origin).pathname;
+  const wirePrefix = wireBase === "/" ? "" : wireBase.slice(0, -1);
+
+  // Under a non-root base (e.g. "/docs/"), both "/docs" and "/docs/" denote
+  // the app root (`out/index.html`). Normalize "/docs" to "/docs/" before
+  // deduplicating and visiting so a link like `<a href="/docs">` cannot race
+  // with the seeded "/docs/" on `index.html` or overwrite it with a 302 stub
+  // under `trailingSlashes: "RedirectWith"`.
+  function canonicalizePath(path: string): string {
+    if (!wirePrefix) return path;
+    const queryIdx = path.indexOf("?");
+    const pathname = queryIdx === -1 ? path : path.slice(0, queryIdx);
+    if (pathname === wirePrefix) {
+      return wireBase + (queryIdx === -1 ? "" : path.slice(queryIdx));
+    }
+    return path;
+  }
+
   const notFoundPath =
-    opts.notFoundPath && resolvePath(opts.notFoundPath, origin)!;
+    opts.notFoundPath &&
+    canonicalizePath(resolvePath(opts.notFoundPath, origin)!);
   let seen: Set<string>;
   let pending: Promise<void> | undefined;
   // Local fix — diverged from upstream @marko/run-adapter-static (see
@@ -94,13 +117,14 @@ export default function createCrawler(
     // only the router (not the static-file middleware). Don't mistake a link
     // to one of those documents for a route. Check the exact file, not just
     // the extension: /generated.html can still be a real application route.
-    let pathname: string;
+    let rawPathname: string;
     try {
-      pathname = decodeURIComponent(new URL(path, origin).pathname);
+      rawPathname = decodeURIComponent(new URL(path, origin).pathname);
     } catch {
       return false;
     }
-    if (!/\.html?$/i.test(pathname)) return false;
+    const pathname = stripBase(rawPathname, base);
+    if (pathname === null || !/\.html?$/i.test(pathname)) return false;
 
     const file = nodePath.resolve(out, "." + pathname);
     const relative = nodePath.relative(out, file);
@@ -121,12 +145,15 @@ export default function createCrawler(
   }
 
   function scheduleVisit(path: string) {
-    if (assetExtRe.test(path)) return;
-    if (!seen.has(path)) {
-      seen.add(path);
+    const canonical = canonicalizePath(path);
+    const pathname = new URL(canonical, origin).pathname;
+    if (stripBase(pathname, wireBase) === null) return;
+    if (assetExtRe.test(pathname)) return;
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
       // Explicit seed routes bypass this check and retain precedence over
       // copied public files, matching the adapter's build-output policy.
-      if (!isExistingHtmlFile(path)) nextPaths.push(path);
+      if (!isExistingHtmlFile(canonical)) nextPaths.push(canonical);
     }
   }
 
@@ -161,6 +188,10 @@ export default function createCrawler(
 
   async function visit(path: string): Promise<VisitResult> {
     const url = new URL(path, origin);
+    const strippedPathname = stripBase(url.pathname, wireBase);
+    if (strippedPathname === null) {
+      return { path, status: 404, ok: true };
+    }
     const parser = new Parser({
       onopentag(name, attrs) {
         const href = getTagHref(name, attrs);
@@ -192,8 +223,9 @@ export default function createCrawler(
       let redirect: string | undefined;
 
       // The request goes out as written; the page is filed where a static host
-      // will look for it (see toOutputPath).
-      const outPath = toOutputPath(url.pathname) + url.search;
+      // will look for it (see toOutputPath). When `base` is set, the base
+      // prefix is stripped so `out` directly represents the mounted directory.
+      const outPath = toOutputPath(strippedPathname) + url.search;
       let filePath = nodePath.join(
         out,
         outPath.endsWith("/") ? outPath + "index.html" : outPath + ".html",
@@ -201,7 +233,7 @@ export default function createCrawler(
       switch (res.status) {
         case 200:
           if (!htmlContentType) {
-            if (/\.\w+$/.test(path)) {
+            if (/\.\w+$/.test(strippedPathname)) {
               filePath = nodePath.join(out, outPath);
             } else {
               abortController.abort();
@@ -282,7 +314,7 @@ export default function createCrawler(
   }
 
   return {
-    async crawl(paths: string[] = ["/"]) {
+    async crawl(paths: string[] = [wireBase]) {
       if (pending) {
         await pending;
       }
@@ -290,7 +322,10 @@ export default function createCrawler(
       const startPaths = [
         ...new Set(
           paths
-            .map((path) => resolvePath(path, origin))
+            .map((path) => {
+              const resolved = resolvePath(path, origin);
+              return resolved ? canonicalizePath(resolved) : undefined;
+            })
             .concat(notFoundPath)
             .filter(Boolean) as string[],
         ),

@@ -14,6 +14,7 @@
     "sync:marko-run": "node scripts/sync-from-marko-run.mjs --ref main",
     "sync:marko-run:check": "node scripts/sync-from-marko-run.mjs --ref main --check",
     "test:adapters": "pnpm run build && node scripts/test-adapters.mjs",
+    "test:base": "pnpm run build && node scripts/test-base.mjs",
     "test:contract": "pnpm --filter @markopack/core run build && pnpm --filter @markopack/rspack run build && node scripts/test-match-contract.mjs",
     "test:crawler": "pnpm --filter @markopack/adapter-static run build && node scripts/test-crawler.mjs",
     "test:dev-watch": "pnpm --filter @markopack/core run build && pnpm --filter @markopack/compiler run build && pnpm --filter @markopack/rspack run build && node scripts/test-dev-watch.mjs",

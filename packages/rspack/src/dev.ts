@@ -8,6 +8,11 @@ import { rspack } from "@rspack/core";
 import type { Compiler, MultiCompiler, MultiStats, Stats } from "@rspack/core";
 import type MarkoRspackPlugin from "@markopack/compiler";
 import type { Adapter } from "@markopack/core/types";
+import {
+  isExternalAssetPrefix,
+  normalizeBase,
+  stripBase,
+} from "@markopack/core/utils/base";
 /** http-proxy-middleware options (target, changeOrigin, ws, pathRewrite, …). */
 import type { Options as HttpProxyMiddlewareOptions } from "http-proxy-middleware";
 import { buildLinkAssetsManifest } from "./link-assets.js";
@@ -69,12 +74,21 @@ export async function startDevServer(
       node?: VirtualModulesWriter;
     };
     trailingSlashes?: NonNullable<MarkoRunRspackOptions["trailingSlashes"]>;
+    /** Normalized app base pathname (e.g. "/" or "/docs/"). */
+    base?: string;
+    /** Normalized asset publicPath used for client chunks and link-assets. */
+    publicPath?: string;
     markoPlugin?: MarkoRspackPlugin;
     proxy?: DevProxyConfig;
     headers?: DevHeadersConfig;
   },
 ): Promise<DevServer> {
   const { outputDir, port, root } = opts;
+  const base = normalizeBase(opts.base);
+  const assetPublicPath = opts.publicPath ?? base;
+  const localAssetBase = isExternalAssetPrefix(assetPublicPath)
+    ? null
+    : normalizeBase(assetPublicPath);
   const clientDist = path.join(outputDir, "client");
   const serverDist = path.join(outputDir, "server");
   // 项目 public/ 约定（与 Vite publicDir 对齐）：源站静态资产直接按 URL 服务。
@@ -90,8 +104,9 @@ export async function startDevServer(
   // Browsers can't see in-process recompiles: an SSE channel + a tiny client
   // script (injected into text/html responses served through the router)
   // reload the page whenever either compiler finishes a clean rebuild.
-  const RELOAD_ENDPOINT = "/__markopack_reload";
-  const RELOAD_CLIENT_URL = "/__markopack_reload.js";
+  const wireBase = new URL(base, "http://localhost").pathname;
+  const RELOAD_ENDPOINT = `${wireBase}__markopack_reload`;
+  const RELOAD_CLIENT_URL = `${wireBase}__markopack_reload.js`;
   const RELOAD_SCRIPT =
     `new EventSource(${JSON.stringify(RELOAD_ENDPOINT)}).onmessage = (e) => {` +
     ' if (e.data === "reload") location.reload(); };';
@@ -305,6 +320,16 @@ export async function startDevServer(
       }
 
       const serveRouter = () => {
+        const routerPath = req.url
+          ? new URL(req.url, "http://localhost").pathname
+          : "";
+        if (base !== "/" && stripBase(routerPath, base) === null) {
+          res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+          res.end(
+            `The dev server is configured with base "${base}". Try http://localhost:${actualPort}${base}\n`,
+          );
+          return;
+        }
         if (routerReady && (globalThis as any).__marko_run__?.fetch) {
           injectReloadScript(res);
           middleware(req, res, (err?: any) => {
@@ -320,6 +345,33 @@ export async function startDevServer(
           res.statusCode = 503;
           res.end("Server starting...");
         }
+      };
+
+      const serveSirvUnderBase = (
+        handler: (
+          req: http.IncomingMessage,
+          res: http.ServerResponse,
+          next: () => void,
+        ) => void,
+        mountBase: string,
+        onMiss: () => void,
+      ): void => {
+        if (mountBase === "/") {
+          handler(req, res, onMiss);
+          return;
+        }
+        const origUrl = req.url ?? "/";
+        const parsed = new URL(origUrl, "http://localhost");
+        const stripped = stripBase(parsed.pathname, mountBase);
+        if (stripped === null) {
+          onMiss();
+          return;
+        }
+        req.url = stripped + parsed.search;
+        handler(req, res, () => {
+          req.url = origUrl;
+          onMiss();
+        });
       };
 
       // Static assets → router chain: what a request falls back to when no
@@ -341,13 +393,13 @@ export async function startDevServer(
               publicSirv = projectRequire("sirv")(publicDir, { dev: true });
             }
             if (publicSirv) {
-              publicSirv(req, res, serveRouter);
+              serveSirvUnderBase(publicSirv, base, serveRouter);
               return;
             }
             serveRouter();
           };
-          if (sirvFn) {
-            sirvFn(req, res, serveStatic);
+          if (sirvFn && localAssetBase) {
+            serveSirvUnderBase(sirvFn, localAssetBase, serveStatic);
             return;
           }
           serveStatic();
@@ -402,9 +454,9 @@ export async function startDevServer(
     server.listen(actualPort);
 
     console.log();
-    console.log(`  ${pc.green("➜")}  ${pc.bold("Local")}:   http://localhost:${actualPort}/`);
+    console.log(`  ${pc.green("➜")}  ${pc.bold("Local")}:   http://localhost:${actualPort}${base}`);
     if (networkAddr) {
-      console.log(`  ${pc.green("➜")}  ${pc.bold("Network")}: http://${networkAddr}:${actualPort}/`);
+      console.log(`  ${pc.green("➜")}  ${pc.bold("Network")}: http://${networkAddr}:${actualPort}${base}`);
     }
     console.log();
   } else {
@@ -432,7 +484,7 @@ export async function startDevServer(
   const manifestTarget = ((globalThis as any).__MARKO_MANIFEST__ ??= {});
   if (webCompiler && opts.markoPlugin) {
     webCompiler.hooks.done.tap("marko-run:link-assets", () => {
-      const next = buildLinkAssetsManifest(opts.markoPlugin!);
+      const next = buildLinkAssetsManifest(opts.markoPlugin!, assetPublicPath);
       for (const key of Object.keys(manifestTarget)) {
         delete manifestTarget[key];
       }
@@ -480,6 +532,7 @@ export async function startDevServer(
       routesDir: opts.routesDir,
       trailingSlashes: opts.trailingSlashes ?? "RedirectWithout",
       adapter: opts.adapter ?? null,
+      base,
       virtualModules: opts.routeResult.virtualModules,
       plugins: opts.virtualModulesPlugin ?? {},
     });

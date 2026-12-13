@@ -6,6 +6,11 @@ import type {
   Route,
 } from "@markopack/core/types";
 import {
+  normalizeBase,
+  prependBase,
+  stripBase,
+} from "@markopack/core/utils/base";
+import {
   getAvailablePort,
   loadEnv,
   spawnServer,
@@ -51,6 +56,12 @@ export interface Options {
    * ```
    */
   urls?: string[] | ((routes: Route[]) => string[] | Promise<string[]>);
+  /**
+   * Public base pathname (e.g. `"/docs/"`). Defaults to the `base` passed to
+   * `@markopack/rspack`'s `build({ base })` when omitted here. Also used by
+   * `startPreview` to serve the static output under that subpath.
+   */
+  base?: string;
 }
 
 export default function staticAdapter(options: Options = {}): Adapter {
@@ -71,8 +82,10 @@ export default function staticAdapter(options: Options = {}): Adapter {
       return defaultEntry;
     },
 
-    startPreview({ options }) {
-      const { dir, port, envFile } = options;
+    startPreview({ options: previewOptions }) {
+      const { dir, port, envFile } = previewOptions;
+      const base = normalizeBase(options.base ?? adapterConfig?.base);
+      const notFoundUrl = prependBase("/404", base);
       envFile && loadEnv(envFile);
 
       const compress = compression({
@@ -88,23 +101,38 @@ export default function staticAdapter(options: Options = {}): Adapter {
         },
       });
       const server = createServer((req, res) =>
-        compress(req as any, res as any, () =>
+        compress(req as any, res as any, () => {
+          if (base !== "/") {
+            const parsed = new URL(req.url || "/", "http://localhost");
+            const stripped = stripBase(parsed.pathname, base);
+            if (stripped === null) {
+              res.writeHead(404, {
+                "content-type": "text/plain; charset=utf-8",
+              });
+              res.end(`Preview server is mounted at ${base}\n`);
+              return;
+            }
+            req.url = stripped + parsed.search;
+          }
           staticServe(req, res, () => {
-            if (req.url === "/404") {
+            const currentPath = req.url
+              ? new URL(req.url, "http://localhost").pathname
+              : "/";
+            if (currentPath === "/404") {
               res.writeHead(404);
             } else {
-              res.writeHead(302, { location: "/404" });
+              res.writeHead(302, { location: notFoundUrl });
             }
             res.end();
-          }),
-        ),
+          });
+        }),
       );
 
       return new Promise((resolve) => {
         const listener = server.listen(port, () => {
           const address = listener.address() as AddressInfo;
           console.log(
-            `Preview server started: http://localhost:${address.port}`,
+            `Preview server started: http://localhost:${address.port}${base}`,
           );
           resolve({
             port: address.port,
@@ -116,19 +144,29 @@ export default function staticAdapter(options: Options = {}): Adapter {
       });
     },
 
-    async buildEnd({ routes, builtEntries, sourceEntries }) {
+    async buildEnd({ config, routes, builtEntries, sourceEntries }) {
       const { envFile } = adapterConfig;
+      const base = normalizeBase(
+        options.base ??
+          (config as { base?: string } | undefined)?.base ??
+          adapterConfig?.base ??
+          markoRunOptions?.base,
+      );
 
       const pathsToVisit: string[] = [];
       for (const route of routes.list) {
         if (!route.path.params || !Object.keys(route.path.params).length) {
-          pathsToVisit.push(route.path.path);
+          pathsToVisit.push(prependBase(route.path.path, base));
         }
       }
-      if (typeof options.urls === "function") {
-        pathsToVisit.push(...(await options.urls(routes.list)));
-      } else if (options.urls) {
-        pathsToVisit.push(...options.urls);
+      const extraUrls =
+        typeof options.urls === "function"
+          ? await options.urls(routes.list)
+          : options.urls;
+      if (extraUrls) {
+        for (const url of extraUrls) {
+          pathsToVisit.push(prependBase(url, base));
+        }
       }
 
       const defaultEntry = await this.getEntryFile!();
@@ -136,6 +174,9 @@ export default function staticAdapter(options: Options = {}): Adapter {
       const trailingSlash =
         markoRunOptions.trailingSlashes === "RedirectWith" ||
         markoRunOptions.trailingSlashes === "RewriteWith";
+      const notFoundPath = routes.special["404"]
+        ? prependBase("/404" + (trailingSlash ? "/" : ""), base)
+        : undefined;
 
       if (sourceEntries[0] === defaultEntry) {
         envFile && (await loadEnv(envFile));
@@ -177,6 +218,10 @@ export default function staticAdapter(options: Options = {}): Adapter {
             }
           });
 
+        // A previous build/dev call in the same process may have populated
+        // globalThis.__MARKO_MANIFEST__; clear it so the newly built server
+        // bundle reads its own injected manifest instead of a stale one.
+        delete (globalThis as any).__MARKO_MANIFEST__;
         const mod = await import(pathToFileURL(builtEntries[0]).href);
         const fetch: Fetch = mod.fetch || mod.default?.fetch;
         const crawler = createCrawler(
@@ -186,9 +231,8 @@ export default function staticAdapter(options: Options = {}): Adapter {
           },
           {
             out: outDir,
-            notFoundPath: routes.special["404"]
-              ? "404" + (trailingSlash ? "/" : "")
-              : undefined,
+            base,
+            notFoundPath,
           },
         );
         await crawler.crawl(pathsToVisit);
@@ -223,9 +267,8 @@ export default function staticAdapter(options: Options = {}): Adapter {
           },
           {
             origin,
-            notFoundPath: routes.special["404"]
-              ? "404" + (trailingSlash ? "/" : "")
-              : undefined,
+            base,
+            notFoundPath,
           },
         );
 

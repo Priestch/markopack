@@ -11,6 +11,7 @@ import type { Adapter } from "@markopack/core/types";
 import {
   isExternalAssetPrefix,
   normalizeBase,
+  prependBase,
   stripBase,
 } from "@markopack/core/utils/base";
 /** http-proxy-middleware options (target, changeOrigin, ws, pathRewrite, …). */
@@ -244,14 +245,18 @@ export async function startDevServer(
 
   /**
    * Try each proxy entry in declaration order; the first whose key matches
-   * (or that carries its own pathFilter) handles the request. fallThrough =
-   * the static → router chain.
+   * (or that carries its own pathFilter) handles the request. `pathname` is
+   * app-relative — the caller strips the deployment base before matching,
+   * and rewrites req.url to the stripped form for the middlewares (so hpm's
+   * own pathFilter and the forwarded target path stay base-free).
+   * fallThrough = the static → router chain; it restores the wire req.url
+   * unless handed an override URL (a bypass result, already re-prefixed).
    */
   function tryProxy(
     pathname: string,
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    fallThrough: () => void,
+    fallThrough: (url?: string) => void,
     index = 0,
   ): void {
     for (let i = index; i < proxyHandlers.length; i++) {
@@ -263,9 +268,11 @@ export async function startDevServer(
         const result = handler.entry.bypass(req, res, handler.entry);
         if (result === false) continue; // skip this entry, try the next
         if (typeof result === "string") {
-          // Serve the returned path locally instead of proxying.
-          req.url = result;
-          fallThrough();
+          // Serve the returned path locally instead of proxying. Bypass
+          // operates in app-relative space (like the proxy keys and the
+          // req.url it saw) — re-prefix before handing it to the wire-URL
+          // static → router chain.
+          fallThrough(base === "/" ? result : prependBase(result, base));
           return;
         }
       }
@@ -410,7 +417,30 @@ export async function startDevServer(
       };
 
       if (proxyHandlers.length) {
-        tryProxy(pathname, req, res, dispatch);
+        // Proxy keys are app-relative: match against the base-stripped
+        // pathname and hand the middlewares a stripped req.url — hpm's own
+        // pathFilter and the forwarded target path then stay base-free (the
+        // backend sees the URL it would see without a deployment base).
+        // Out-of-base requests skip the proxy and fall through to the
+        // router's base-aware 404.
+        const proxyPathname =
+          base === "/" ? pathname : stripBase(pathname, base);
+        if (proxyPathname === null) {
+          dispatch();
+          return;
+        }
+        const origUrl = req.url;
+        if (base !== "/") {
+          const search =
+            origUrl && origUrl.includes("?")
+              ? origUrl.slice(origUrl.indexOf("?"))
+              : "";
+          req.url = proxyPathname + search;
+        }
+        tryProxy(proxyPathname, req, res, (url?: string) => {
+          req.url = url ?? origUrl;
+          dispatch();
+        });
         return;
       }
       dispatch();
@@ -421,14 +451,29 @@ export async function startDevServer(
     const wsHandlers = proxyHandlers.filter((h) => h.entry.ws === true);
     if (wsHandlers.length) {
       server.on("upgrade", (req, socket, head) => {
-        const pathname = req.url
+        const rawPathname = req.url
           ? new URL(req.url, "http://localhost").pathname
           : "";
+        // Proxy keys are app-relative here too: strip base before matching
+        // and rewrite req.url (hpm's upgrade() re-checks its own pathFilter
+        // against req.url, and forwards it as the target path). Out-of-base
+        // upgrades are destroyed, same as unmatched ones.
+        const proxyPathname =
+          base === "/" ? rawPathname : stripBase(rawPathname, base);
+        if (proxyPathname === null) {
+          socket.destroy();
+          return;
+        }
+        if (base !== "/") {
+          const origUrl = req.url ?? "/";
+          const q = origUrl.indexOf("?");
+          req.url = proxyPathname + (q >= 0 ? origUrl.slice(q) : "");
+        }
         // Prefer an entry whose key matches; fall back to one with its own
         // pathFilter (hpm's upgrade() re-checks the filter itself).
         const handler =
           wsHandlers.find(
-            (h) => !h.hasOwnPathFilter && proxyKeyMatches(pathname, h.key),
+            (h) => !h.hasOwnPathFilter && proxyKeyMatches(proxyPathname, h.key),
           ) ?? wsHandlers.find((h) => h.hasOwnPathFilter);
         if (handler) {
           (handler.middleware as any).upgrade?.(req, socket, head);

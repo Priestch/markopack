@@ -42,6 +42,10 @@ export interface CreateConfigsOptions {
   entry: string;
   outputDir: string;
   mode: "development" | "production";
+  /** Normalized app base pathname (always starts and ends with "/", e.g. "/" or "/docs/"). */
+  base?: string;
+  /** Normalized asset publicPath (always ends with "/", e.g. "/", "/docs/", or "https://cdn.example.com/docs/"). */
+  publicPath?: string;
   /** Route build output. Omit when routes are disabled to skip the @marko/run pipeline. */
   routeResult?: RouteBuildResult;
   /** Server entry used when routeResult is omitted (pure Marko mode). */
@@ -102,6 +106,8 @@ export function createConfigs(
   options: CreateConfigsOptions,
 ): CreateConfigsResult {
   const { root, entry, outputDir, mode } = options;
+  const base = options.base ?? "/";
+  const publicPath = options.publicPath ?? base;
   const routeResult = options.routeResult;
   const routesEnabled = !!routeResult;
   const { entryFilesDir, routerPath, virtualModules } = routeResult ?? {
@@ -304,7 +310,7 @@ export function createConfigs(
         mode === "production"
           ? "static/css/[name].[contenthash:8].chunk.css"
           : "static/css/[name].chunk.css",
-      publicPath: "/",
+      publicPath,
     },
     resolve: webResolveConfig,
     module: {
@@ -363,6 +369,7 @@ export function createConfigs(
       ...routePlugins(webVirtualModules),
       new rspack.DefinePlugin({
         "process.env.NODE_ENV": JSON.stringify(mode),
+        "import.meta.env.BASE_URL": JSON.stringify(base),
       }),
       new rspack.HtmlRspackPlugin({
         template: htmlTemplate(root),
@@ -398,6 +405,10 @@ export function createConfigs(
       chunkLoading: "require",
       library: { type: "commonjs2" },
       module: false,
+      // Keep server-emitted asset URLs (e.g. imported images rendered during
+      // SSR) aligned with the browser build's publicPath so URLs and hydration
+      // match under a subpath or CDN assetPrefix.
+      publicPath,
     },
     resolve: nodeResolveConfig,
     module: {
@@ -443,6 +454,7 @@ export function createConfigs(
       ...(routerFacadePlugin ? [routerFacadePlugin] : []),
       new rspack.DefinePlugin({
         "process.env.NODE_ENV": JSON.stringify(mode),
+        "import.meta.env.BASE_URL": JSON.stringify(base),
       }),
     ],
     externals: {

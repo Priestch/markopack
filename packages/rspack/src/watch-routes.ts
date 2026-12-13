@@ -52,6 +52,8 @@ export function watchRoutes(
     trailingSlashes: NonNullable<MarkoRunRspackOptions["trailingSlashes"]>;
     /** Same adapter the startup route build used, so router output matches. */
     adapter: Adapter | null;
+    /** Normalized base pathname the startup route build used. */
+    base?: string;
     /** Virtual modules from the startup route build — the diff baseline. */
     virtualModules: Map<string, string>;
     plugins: {
@@ -60,7 +62,7 @@ export function watchRoutes(
     };
   },
 ): RoutesWatcher {
-  const { root, routesDir, trailingSlashes, adapter, plugins } = opts;
+  const { root, routesDir, trailingSlashes, adapter, base, plugins } = opts;
   // Snapshot of the last applied virtual modules, keyed by absolute path.
   const lastModules = new Map(opts.virtualModules);
 
@@ -104,6 +106,8 @@ export function watchRoutes(
         routesDir,
         trailingSlashes,
         adapter,
+        undefined,
+        base,
       );
       await applyResult(result, STORE_INIT_MAX_RETRIES);
       // Keep routes.d.ts in step with the re-walked route set.

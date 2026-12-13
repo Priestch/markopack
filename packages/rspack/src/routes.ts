@@ -46,6 +46,7 @@ export async function buildAndWriteRoutes(
   trailingSlashes: NonNullable<MarkoRunRspackOptions["trailingSlashes"]>,
   adapter: Adapter | null,
   debug?: boolean,
+  base?: string,
 ): Promise<RouteBuildResult> {
   const resolvedRoutesDir = normalizePath(path.resolve(root, routesDir));
   const entryFilesDir = path.join(root, VIRTUAL_DIR);
@@ -87,7 +88,10 @@ export async function buildAndWriteRoutes(
   const routerPath = path.join(entryFilesDir, ROUTER_FILENAME);
   writeVirtualModule(
     routerPath,
-    renderRouter(routes, entryFilesDir, runtimeInclude, { trailingSlashes }),
+    renderRouter(routes, entryFilesDir, runtimeInclude, {
+      trailingSlashes,
+      base,
+    }),
     virtualModules,
   );
 
@@ -295,6 +299,8 @@ export interface MarkoRunRspackOptions {
     | "RedirectWith"
     | "RewriteWithout"
     | "RewriteWith";
+  /** Public base pathname for the app (e.g. "/docs/"). Default: "/". */
+  base?: string;
   emitRoutes?: (routes: Route[]) => void | Promise<void>;
   debug?: boolean;
 }

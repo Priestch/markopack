@@ -3,6 +3,12 @@ import fs from "node:fs";
 import { rspack } from "@rspack/core";
 import type { MultiCompiler, Compiler, Configuration } from "@rspack/core";
 import type { Adapter } from "@markopack/core/types";
+import {
+  isExternalAssetPrefix,
+  localAssetPrefixForDev,
+  normalizeAssetPrefix,
+  normalizeBase,
+} from "@markopack/core/utils/base";
 import { createConfigs, MARKO_RUNTIME_CACHE_GROUP, MARKO_RUNTIME_CACHE_GROUP_NAME } from "./config.js";
 import {
   buildAndWriteRoutes,
@@ -25,6 +31,25 @@ export interface RspackOptions extends MarkoRunRspackOptions {
   mode?: "development" | "production";
   port?: number;
   adapter?: Adapter | null;
+  /**
+   * Public base pathname for the app (e.g. `"/docs"` or `"/docs/"`).
+   * Default: `"/"`.
+   *
+   * Applied across the router, dev server, `adapter-static` crawler/preview,
+   * `import.meta.env.BASE_URL`, and — unless overridden by `assetPrefix` —
+   * built asset URLs (`output.publicPath` and SSR `link-assets`).
+   */
+  base?: string;
+  /**
+   * Prefix for built static assets (JS/CSS chunks, lazy load chunks, imported
+   * images/fonts, and SSR `link-assets` tags). Defaults to `base`.
+   *
+   * Accepts a same-origin pathname (`"/assets/"`) or an external CDN URL
+   * (`"https://cdn.example.com/app/"`, `"//cdn.example.com/app/"`). In `dev()`,
+   * an external origin is stripped to its pathname so local chunks remain
+   * servable without uploading to the CDN.
+   */
+  assetPrefix?: string;
   /**
    * Enable the @marko/run file-routing pipeline. Set to false for a pure
    * Marko app (no @marko/run dependency); a server entry is then required
@@ -78,14 +103,20 @@ async function buildRoutes(
   options: RspackOptions,
   root: string,
   isBuild: boolean,
-): Promise<RouteBuildResult | undefined> {
+  base: string,
+  assetPrefix: string,
+): Promise<{
+  routeResult: RouteBuildResult | undefined;
+  base: string;
+  assetPrefix: string;
+}> {
   if (options.routes === false) {
-    return undefined;
+    return { routeResult: undefined, base, assetPrefix };
   }
 
   const adapter = options.adapter ?? null;
 
-  adapter?.configure?.({ root, isBuild });
+  adapter?.configure?.({ root, isBuild, base, assetPrefix });
   // The adapter may return amended options — merge them back before any
   // option is read, matching @marko/run's pluginOptions contract.
   const adapterOptions = await adapter?.pluginOptions?.(options as any);
@@ -93,6 +124,11 @@ async function buildRoutes(
     Object.assign(options, adapterOptions);
   }
 
+  const effectiveBase = normalizeBase(options.base);
+  const effectiveAssetPrefix = normalizeAssetPrefix(
+    options.assetPrefix,
+    effectiveBase,
+  );
   const routesDir = options.routesDir || "src/routes";
   const trailingSlashes = options.trailingSlashes || "RedirectWithout";
 
@@ -102,6 +138,7 @@ async function buildRoutes(
     trailingSlashes,
     adapter,
     options.debug,
+    effectiveBase,
   );
 
   if (adapter?.routesGenerated && routeResult.routes) {
@@ -116,7 +153,11 @@ async function buildRoutes(
   // types from `dev()` alone; watch-routes rewrites them after re-walks.
   await writeTypesFile(root, routeResult, adapter);
 
-  return routeResult;
+  return {
+    routeResult,
+    base: effectiveBase,
+    assetPrefix: effectiveAssetPrefix,
+  };
 }
 
 export async function build(options: RspackOptions = {}): Promise<void> {
@@ -125,8 +166,19 @@ export async function build(options: RspackOptions = {}): Promise<void> {
   const mode = options.mode || "production";
   const entry = options.entry || "./src/index.ts";
   const adapter = options.adapter ?? null;
+  const initialBase = normalizeBase(options.base);
+  const initialAssetPrefix = normalizeAssetPrefix(
+    options.assetPrefix,
+    initialBase,
+  );
 
-  const routeResult = await buildRoutes(options, root, true);
+  const { routeResult, base, assetPrefix } = await buildRoutes(
+    options,
+    root,
+    true,
+    initialBase,
+    initialAssetPrefix,
+  );
   const userConfig = await loadUserConfig(root);
 
   const { web, node, markoPlugin } = createConfigs({
@@ -134,12 +186,20 @@ export async function build(options: RspackOptions = {}): Promise<void> {
     entry,
     outputDir,
     mode,
+    base,
+    publicPath: assetPrefix,
     routeResult,
     serverEntry: options.serverEntry,
   });
 
   const webConfig = customize(withMarkoPlugin(web, "browser", markoPlugin), "browser", options, userConfig);
   const nodeConfig = customize(withMarkoPlugin(node, "server", markoPlugin), "server", options, userConfig);
+  const resolvedPublicPath = resolveFinalPublicPath(
+    webConfig,
+    nodeConfig,
+    assetPrefix,
+    base,
+  );
 
   const compiler = rspack([webConfig, nodeConfig]) as MultiCompiler;
   markoPlugin.applyDependencies(compiler as unknown as Compiler, false);
@@ -163,6 +223,7 @@ export async function build(options: RspackOptions = {}): Promise<void> {
           injectLinkAssetsManifest(
             markoPlugin,
             path.join(outputDir, "server", "index.cjs"),
+            resolvedPublicPath,
           );
 
           if (adapter?.buildEnd && routeResult?.routes) {
@@ -174,7 +235,7 @@ export async function build(options: RspackOptions = {}): Promise<void> {
             const sourceEntries = adapterEntry ? [adapterEntry] : [routeResult.routerPath];
 
             await adapter.buildEnd({
-              config: {} as any,
+              config: { base, assetPrefix: resolvedPublicPath } as any,
               routes: routeResult.routes,
               builtEntries,
               sourceEntries,
@@ -198,8 +259,26 @@ export async function dev(options: RspackOptions = {}): Promise<DevServer> {
   const mode = "development";
   const entry = options.entry || "./src/index.ts";
   const port = options.port || Number(process.env.PORT) || 3000;
+  const initialBase = normalizeBase(options.base);
+  const initialAssetPrefix = normalizeAssetPrefix(
+    options.assetPrefix,
+    initialBase,
+  );
 
-  const routeResult = await buildRoutes(options, root, false);
+  const { routeResult, base, assetPrefix } = await buildRoutes(
+    options,
+    root,
+    false,
+    initialBase,
+    initialAssetPrefix,
+  );
+  let devPublicPath = assetPrefix;
+  if (isExternalAssetPrefix(assetPrefix)) {
+    devPublicPath = localAssetPrefixForDev(assetPrefix);
+    console.log(
+      `[markopack] dev: external assetPrefix (${assetPrefix}) is served locally at ${devPublicPath}`,
+    );
+  }
   const userConfig = await loadUserConfig(root);
 
   const { web, node, markoPlugin, virtualModulesPlugin } = createConfigs({
@@ -207,12 +286,20 @@ export async function dev(options: RspackOptions = {}): Promise<DevServer> {
     entry,
     outputDir,
     mode,
+    base,
+    publicPath: devPublicPath,
     routeResult,
     serverEntry: options.serverEntry,
   });
 
   const webConfig = customize(withMarkoPlugin(web, "browser", markoPlugin), "browser", options, userConfig);
   const nodeConfig = customize(withMarkoPlugin(node, "server", markoPlugin), "server", options, userConfig);
+  const resolvedPublicPath = resolveFinalPublicPath(
+    webConfig,
+    nodeConfig,
+    devPublicPath,
+    base,
+  );
 
   const compiler = rspack([webConfig, nodeConfig]) as MultiCompiler;
   markoPlugin.applyDependencies(compiler as unknown as Compiler, true);
@@ -229,10 +316,37 @@ export async function dev(options: RspackOptions = {}): Promise<DevServer> {
     adapter: options.adapter ?? null,
     virtualModulesPlugin,
     trailingSlashes: options.trailingSlashes || "RedirectWithout",
+    base,
+    publicPath: resolvedPublicPath,
     markoPlugin,
     proxy: options.proxy,
     headers: options.headers,
   });
+}
+
+/**
+ * Reconcile the final `webConfig.output.publicPath` (after user rspack.config.*
+ * and `options.rspack` customization) so SSR link-assets and server-side asset
+ * imports stay aligned with the browser bundle.
+ */
+function resolveFinalPublicPath(
+  webConfig: Configuration,
+  nodeConfig: Configuration,
+  generatedPublicPath: string,
+  base: string,
+): string {
+  const raw = webConfig.output?.publicPath;
+  if (typeof raw === "function") {
+    throw new Error(
+      "[markopack] `output.publicPath` cannot be a function — SSR link-assets requires a static string. Use `base` / `assetPrefix` or a string `output.publicPath`.",
+    );
+  }
+  const resolved = normalizeAssetPrefix(raw as string | undefined, base);
+  webConfig.output = { ...webConfig.output, publicPath: resolved };
+  if (nodeConfig.output?.publicPath === generatedPublicPath) {
+    nodeConfig.output = { ...nodeConfig.output, publicPath: resolved };
+  }
+  return resolved;
 }
 
 function customize(

@@ -29,6 +29,9 @@ pnpm run test:contract
 # Run adapter build tests (builds everything first)
 pnpm run test:adapters
 
+# Test base & assetPrefix (router, link-assets, SSG/preview, dev server, watch)
+pnpm run test:base
+
 # Crawler regression guard (builds adapter-static, then runs scripts/test-crawler.mjs)
 pnpm run test:crawler
 

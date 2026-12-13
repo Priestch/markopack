@@ -12,6 +12,8 @@ export type StartServer = (port?: number) => Promise<void>;
 export interface AdapterConfig {
   root: string;
   isBuild: boolean;
+  base?: string;
+  assetPrefix?: string;
   [name: PropertyKey]: any;
 }
 
@@ -70,6 +72,8 @@ export interface RouterOptions {
     | "RedirectWith"
     | "RewriteWithout"
     | "RewriteWith";
+  /** Public base pathname for the app (e.g. "/docs/"). Default: "/". */
+  base?: string;
 }
 
 export interface MarkoRunOptions extends Partial<RouterOptions> {

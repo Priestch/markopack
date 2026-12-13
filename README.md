@@ -67,7 +67,38 @@ import Page from "./routes/+page.marko";
 Page.renderSync({}).appendTo(document.body);
 ```
 
-Other notable options: `outputDir`, `port`, `adapter`, `routesDir`, `trailingSlashes`, `proxy`, `headers`, and `rspack` — a `(config, side) => config` callback applied to each generated config. See the `RspackOptions` type for the full list.
+Other notable options: `outputDir`, `port`, `adapter`, `routesDir`, `trailingSlashes`, `base`, `assetPrefix`, `proxy`, `headers`, and `rspack` — a `(config, side) => config` callback applied to each generated config. See the `RspackOptions` type for the full list.
+
+### Deploying to a subpath or CDN (`base` & `assetPrefix`)
+
+Use `base` to mount the entire app (routes, dev server, `adapter-static` crawler/preview, `import.meta.env.BASE_URL`, and built asset URLs) under a subpath, and `assetPrefix` when built static assets (JS/CSS/media) need a separate subpath or external CDN origin:
+
+```js
+// build.mjs — whole app under /docs/
+import { build } from "@markopack/rspack";
+import staticAdapter from "@markopack/adapter-static";
+
+build({
+  root: import.meta.dirname,
+  entry: "./src/index.ts",
+  base: process.env.BASE_PATH || "/", // e.g. "/docs/"
+  adapter: staticAdapter(),
+});
+```
+
+```js
+// build.mjs — routes under /docs/ (or /), built assets served from a CDN
+build({
+  root: import.meta.dirname,
+  entry: "./src/index.ts",
+  base: "/docs/",
+  assetPrefix: "https://cdn.example.com/docs/",
+});
+```
+
+- `base` is normalized with leading and trailing slashes (`"/docs"` → `"/docs/"`) and injected on both sides as `import.meta.env.BASE_URL` for app code that constructs links or `public/` URLs.
+- `assetPrefix` defaults to `base`. In `dev()`, an external `assetPrefix` origin is stripped to its pathname so local chunks remain servable without uploading to the CDN.
+- With `@markopack/adapter-static`, crawled output is written directly into `dist/server/public/` (without nesting a `docs/` folder), so the directory maps straight onto your static host's `/docs/` mount. Pass `staticAdapter({ base: "/docs/" })` when calling `startPreview()` standalone.
 
 ### Dev server: proxy and headers
 
@@ -238,6 +269,7 @@ pnpm run verify:example   # build + smoke-test the example app
 pnpm run test:routes      # route generation tests
 pnpm run test:contract    # generated match objects vs installed @marko/run runtime
 pnpm run test:adapters    # adapter build tests
+pnpm run test:base        # base & assetPrefix tests (router, assets, SSG, dev)
 pnpm run test:crawler     # adapter-static crawler regression guard
 pnpm run test:dev-watch   # dev-server route watching / hot route discovery
 pnpm run test:dev-proxy   # dev proxy/headers + managed-invariant guards

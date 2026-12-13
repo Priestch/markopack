@@ -1,5 +1,12 @@
 # @markopack/adapter-node
 
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [f462da5]
+  - @markopack/core@0.7.0
+
 ## 0.6.2
 
 ### Patch Changes

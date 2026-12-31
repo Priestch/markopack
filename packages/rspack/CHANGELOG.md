@@ -1,5 +1,12 @@
 # @markopack/rspack
 
+## 0.7.2
+
+### Patch Changes
+
+- @markopack/core@0.7.2
+- @markopack/compiler@0.7.2
+
 ## 0.7.1
 
 ### Patch Changes

@@ -115,6 +115,124 @@ try {
   results.push({ name: "static", pass: false, error: err.message });
 }
 
+// Test 3b: adapter-static — assets written into public/ while pages render
+// during the crawl must reach the output. Regression guard: SSR-time asset
+// generation (image pipelines and the like) happens after the adapter's
+// pre-crawl public/ copy, so cold builds shipped pages referencing files
+// that existed only in the source public/ — the next build alone was
+// complete. Also pins the precedence: a public/ file colliding with a
+// crawled page keeps losing to the rendered page.
+async function testStaticCrawlAssets() {
+  const workRoot = path.resolve("test/.work/adapter-static-crawl");
+  fs.rmSync(workRoot, { recursive: true, force: true });
+  try {
+    fs.mkdirSync(path.join(workRoot, "src", "routes"), { recursive: true });
+    fs.mkdirSync(path.join(workRoot, "public"), { recursive: true });
+    fs.writeFileSync(path.join(workRoot, "src", "index.ts"), "");
+    // The directory to write into comes from the env: bundling the page into
+    // dist/server/index.cjs erases any import.meta.url-relative reasoning.
+    fs.writeFileSync(
+      path.join(workRoot, "src", "routes", "crawl-asset.mjs"),
+      [
+        'import { mkdirSync, writeFileSync } from "node:fs";',
+        'import path from "node:path";',
+        "",
+        "// Emulates an SSR pipeline emitting an asset while the page renders.",
+        "export function writeCrawlAsset() {",
+        "  const dir = process.env.CRAWL_ASSET_DIR;",
+        "  if (dir) {",
+        '    mkdirSync(path.join(dir, "generated"), { recursive: true });',
+        '    writeFileSync(path.join(dir, "generated", "crawl-asset.txt"), "written during crawl");',
+        "  }",
+        '  return "";',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(workRoot, "src", "routes", "+page.marko"),
+      [
+        'server import { writeCrawlAsset } from "./crawl-asset.mjs"',
+        "<!doctype html>",
+        '<html lang="en">',
+        "  <head>",
+        '    <meta charset="UTF-8">',
+        "    <title>crawl asset</title>",
+        "  </head>",
+        "  <body>",
+        '    <div#app>${writeCrawlAsset()}crawl asset page</div>',
+        "  </body>",
+        "</html>",
+        "",
+      ].join("\n"),
+    );
+    // Same URL as the crawled page — the crawl must keep winning — plus an
+    // ordinary static file that only the pre-crawl copy delivers.
+    fs.writeFileSync(
+      path.join(workRoot, "public", "index.html"),
+      "<!doctype html><p>stale public stub</p>",
+    );
+    fs.writeFileSync(
+      path.join(workRoot, "public", "public-file.txt"),
+      "shipped from source public",
+    );
+
+    const { default: staticAdapter } = await import("@markopack/adapter-static");
+    const start = performance.now();
+    process.env.CRAWL_ASSET_DIR = path.join(workRoot, "public");
+    try {
+      await build({
+        root: workRoot,
+        entry: "./src/index.ts",
+        outputDir: "dist",
+        mode: "production",
+        adapter: staticAdapter(),
+      });
+    } finally {
+      delete process.env.CRAWL_ASSET_DIR;
+    }
+
+    const outPublic = path.join(workRoot, "dist", "server", "public");
+    const crawlAsset = path.join(outPublic, "generated", "crawl-asset.txt");
+    if (
+      !fs.existsSync(crawlAsset) ||
+      fs.readFileSync(crawlAsset, "utf8") !== "written during crawl"
+    ) {
+      throw new Error(
+        "asset written into public/ during the crawl is missing from the output",
+      );
+    }
+    if (
+      !fs.existsSync(path.join(outPublic, "public-file.txt")) ||
+      fs.readFileSync(path.join(outPublic, "public-file.txt"), "utf8") !==
+        "shipped from source public"
+    ) {
+      throw new Error("pre-crawl public/ copy no longer delivers static files");
+    }
+    const indexHtml = fs.readFileSync(
+      path.join(outPublic, "index.html"),
+      "utf8",
+    );
+    if (!indexHtml.includes("crawl asset page")) {
+      throw new Error("crawled page missing or clobbered in the output");
+    }
+    if (indexHtml.includes("stale public stub")) {
+      throw new Error("public/ stub overwrote the crawled page");
+    }
+
+    const elapsed = ((performance.now() - start) / 1000).toFixed(2);
+    console.log(`  adapter-static-crawl-assets: PASS (${elapsed}s)\n`);
+    results.push({ name: "static-crawl-assets", pass: true });
+  } catch (err) {
+    console.log(`  adapter-static-crawl-assets: FAIL - ${err.message}\n`);
+    results.push({ name: "static-crawl-assets", pass: false, error: err.message });
+  } finally {
+    fs.rmSync(workRoot, { recursive: true, force: true });
+  }
+}
+
+await testStaticCrawlAssets();
+
 // Test 4: adapter-netlify
 try {
   const { default: netlifyAdapter } = await import("@markopack/adapter-netlify");

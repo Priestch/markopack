@@ -16,7 +16,7 @@ import {
   spawnServer,
 } from "@markopack/core/utils/server";
 import compression from "compression";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import fs from "fs/promises";
 import { createServer, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
@@ -236,6 +236,24 @@ export default function staticAdapter(options: Options = {}): Adapter {
           },
         );
         await crawler.crawl(pathsToVisit);
+
+        // Rendering during the crawl can write assets into the project's
+        // public/ directory (SSR-time image pipelines and the like). Those
+        // writes happen after the copy above, so on a cold build they landed
+        // only in the source directory: pages shipped referencing files the
+        // output did not contain, and only the next build — with the files
+        // already on disk — produced a complete deploy. A second, no-clobber
+        // pass picks them up: crawled pages and client assets are already in
+        // `out` and so are skipped, leaving the copy order's precedence
+        // untouched. A file overwritten in place during the crawl keeps its
+        // pre-crawl copy (stale-but-present, same as before this pass).
+        if (existsSync(publicDir)) {
+          await fs.cp(publicDir, outDir, {
+            recursive: true,
+            filter: (src, dest) =>
+              statSync(src).isDirectory() || !existsSync(dest),
+          });
+        }
       } else {
         const port = await getAvailablePort();
         const origin = `http://localhost:${port}`;
